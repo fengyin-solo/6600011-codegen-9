@@ -37,6 +37,36 @@ export interface Recording {
   frames: RecordingFrame[];
 }
 
+export type DeviceStatus = 'online' | 'offline' | 'connecting' | 'error';
+export type ConnectionStep = 'idle' | 'detecting' | 'handshaking' | 'configuring' | 'streaming' | 'failed' | 'disconnected';
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  model: string;
+  status: DeviceStatus;
+  battery: number;
+  signalStrength: number;
+  firmware: string;
+  channels: string[];
+  lastSeen: number;
+}
+
+export interface ConnectionProgress {
+  step: ConnectionStep;
+  stepLabel: string;
+  percent: number;
+  message: string;
+}
+
+export interface ConnectionResult {
+  success: boolean;
+  deviceId: string;
+  timestamp: number;
+  duration: number;
+  errorMessage?: string;
+}
+
 export interface PlaybackState {
   isPlaying: boolean;
   currentTime: number;

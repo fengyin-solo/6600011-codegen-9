@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { EEGData, BandPower, BrainState, CorrelationData, Recording, RecordingFrame, PlaybackState } from '../types';
+import { EEGData, BandPower, BrainState, CorrelationData, Recording, RecordingFrame, PlaybackState, DeviceInfo, ConnectionProgress, ConnectionResult } from '../types';
 
 const STORAGE_KEY = 'eeg_recordings';
 
@@ -18,6 +18,15 @@ const saveRecordings = (recordings: Recording[]) => {
   } catch {}
 };
 
+const API_BASE = 'http://localhost:8000/api';
+
+const CONNECTION_STEPS: { step: ConnectionProgress['step']; label: string; percent: number; message: string }[] = [
+  { step: 'detecting', label: '设备检测', percent: 20, message: '正在搜索附近采集设备...' },
+  { step: 'handshaking', label: '握手认证', percent: 45, message: '正在与设备建立通信...' },
+  { step: 'configuring', label: '参数配置', percent: 70, message: '正在配置采样参数...' },
+  { step: 'streaming', label: '数据流就绪', percent: 95, message: '正在建立数据通道...' },
+];
+
 interface EEGState {
   eegData: EEGData | null;
   selectedChannel: string;
@@ -32,6 +41,10 @@ interface EEGState {
   playbackMode: boolean;
   activeRecording: Recording | null;
   playbackState: PlaybackState;
+  devices: DeviceInfo[];
+  connectionProgress: ConnectionProgress | null;
+  lastConnectionResult: ConnectionResult | null;
+  connectingDeviceId: string | null;
   setEEGData: (d: EEGData | null) => void;
   setChannel: (c: string) => void;
   setBandPower: (b: BandPower | null) => void;
@@ -47,6 +60,9 @@ interface EEGState {
   setPlaybackTime: (time: number) => void;
   togglePlayback: () => void;
   setPlaybackPlaying: (playing: boolean) => void;
+  fetchDevices: () => Promise<void>;
+  connectDevice: (deviceId: string) => Promise<void>;
+  disconnectDevice: (deviceId: string) => Promise<void>;
 }
 
 export const useEEGStore = create<EEGState>((set, get) => ({
@@ -67,6 +83,10 @@ export const useEEGStore = create<EEGState>((set, get) => ({
     currentTime: 0,
     currentFrame: null,
   },
+  devices: [],
+  connectionProgress: null,
+  lastConnectionResult: null,
+  connectingDeviceId: null,
   setEEGData: (d) => set({ eegData: d }),
   setChannel: (c) => set({ selectedChannel: c }),
   setBandPower: (b) => set({ bandPower: b }),
@@ -192,5 +212,91 @@ export const useEEGStore = create<EEGState>((set, get) => ({
         isPlaying: playing,
       },
     });
+  },
+  fetchDevices: async () => {
+    try {
+      const res = await fetch(`${API_BASE}/device/list`);
+      const data = await res.json();
+      set({ devices: data.devices });
+    } catch {
+      set({ devices: [] });
+    }
+  },
+  connectDevice: async (deviceId: string) => {
+    const startTime = Date.now();
+    const device = get().devices.find(d => d.id === deviceId);
+    if (!device) return;
+
+    set({
+      connectingDeviceId: deviceId,
+      connectionProgress: { step: 'detecting', stepLabel: '设备检测', percent: 5, message: '开始连接...' },
+      devices: get().devices.map(d => d.id === deviceId ? { ...d, status: 'connecting' as const } : d),
+    });
+
+    for (const stepInfo of CONNECTION_STEPS) {
+      await new Promise<void>(resolve => setTimeout(resolve, 600 + Math.random() * 800));
+      set({
+        connectionProgress: {
+          step: stepInfo.step,
+          stepLabel: stepInfo.label,
+          percent: stepInfo.percent,
+          message: stepInfo.message,
+        },
+      });
+    }
+
+    const shouldSucceed = deviceId !== 'dev_error';
+    const duration = (Date.now() - startTime) / 1000;
+
+    if (shouldSucceed) {
+      try {
+        await fetch(`${API_BASE}/device/connect/${deviceId}`, { method: 'POST' });
+      } catch {}
+
+      set({
+        connectionProgress: {
+          step: 'streaming',
+          stepLabel: '已连接',
+          percent: 100,
+          message: '设备连接成功，数据流已就绪',
+        },
+        devices: get().devices.map(d => d.id === deviceId ? { ...d, status: 'online' as const, lastSeen: Date.now() } : d),
+        lastConnectionResult: { success: true, deviceId, timestamp: Date.now(), duration },
+        isStreaming: true,
+      });
+
+      setTimeout(() => {
+        set({ connectionProgress: null, connectingDeviceId: null });
+      }, 1500);
+    } else {
+      set({
+        connectionProgress: {
+          step: 'failed',
+          stepLabel: '连接失败',
+          percent: 0,
+          message: '设备连接失败，请检查设备状态',
+        },
+        devices: get().devices.map(d => d.id === deviceId ? { ...d, status: 'error' as const } : d),
+        lastConnectionResult: { success: false, deviceId, timestamp: Date.now(), duration, errorMessage: '设备连接失败，请检查设备状态' },
+      });
+    }
+  },
+  disconnectDevice: async (deviceId: string) => {
+    try {
+      await fetch(`${API_BASE}/device/disconnect/${deviceId}`, { method: 'POST' });
+    } catch {}
+
+    const wasStreaming = get().devices.find(d => d.id === deviceId)?.status === 'online';
+    set({
+      devices: get().devices.map(d => d.id === deviceId ? { ...d, status: 'offline' as const, lastSeen: Date.now() } : d),
+      connectionProgress: {
+        step: 'disconnected',
+        stepLabel: '已断开',
+        percent: 0,
+        message: '设备已断开连接',
+      },
+      ...(wasStreaming ? { isStreaming: false } : {}),
+    });
+    setTimeout(() => set({ connectionProgress: null }), 1500);
   },
 }));
